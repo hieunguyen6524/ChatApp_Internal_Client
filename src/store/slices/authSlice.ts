@@ -22,7 +22,64 @@ const initialState: AuthState = {
   error: null,
 };
 
-// Async thunks
+// Thêm một Map để track pending requests
+const pendingGoogleLogins = new Map<string, Promise<any>>();
+
+export const loginWithGoogle = createAsyncThunk(
+  "auth/loginWithGoogle",
+  async (data: GoogleAuthRequest, { rejectWithValue }) => {
+    // Tạo unique key cho request này
+    const requestKey = `${data.code}-${data.redirectUri}`;
+
+    // Kiểm tra xem có request nào đang pending không
+    if (pendingGoogleLogins.has(requestKey)) {
+      console.log(
+        "Duplicate Google login request detected, reusing existing promise"
+      );
+      return pendingGoogleLogins.get(requestKey);
+    }
+
+    // Tạo promise mới
+    const loginPromise = (async () => {
+      try {
+        console.log("Processing Google authentication...");
+        const response = await authService.authenticateWithGoogle(data);
+
+        if (response.data) {
+          console.log("Google authentication successful");
+          localStorage.setItem("accessToken", response.data.accessToken);
+          localStorage.setItem("user", JSON.stringify(response.data.userInfo));
+          return response.data;
+        } else {
+          throw new Error("No data received from authentication");
+        }
+      } catch (error: unknown) {
+        console.error("Google authentication error:", error);
+        if (error instanceof Error) {
+          throw error;
+        }
+        throw new Error("Google authentication failed");
+      } finally {
+        // Xóa khỏi pending map sau khi hoàn thành
+        pendingGoogleLogins.delete(requestKey);
+      }
+    })();
+
+    // Lưu promise vào map
+    pendingGoogleLogins.set(requestKey, loginPromise);
+
+    try {
+      return await loginPromise;
+    } catch (error: unknown) {
+      if (error instanceof Error) {
+        return rejectWithValue(error.message);
+      }
+      return rejectWithValue("Google authentication failed");
+    }
+  }
+);
+
+// Register và Login thunks giữ nguyên
 export const register = createAsyncThunk(
   "auth/register",
   async (data: RegisterRequest, { rejectWithValue }) => {
@@ -53,25 +110,6 @@ export const login = createAsyncThunk(
         return rejectWithValue(error.message);
       }
       return rejectWithValue("Login failed");
-    }
-  }
-);
-
-export const loginWithGoogle = createAsyncThunk(
-  "auth/loginWithGoogle",
-  async (data: GoogleAuthRequest, { rejectWithValue }) => {
-    try {
-      const response = await authService.authenticateWithGoogle(data);
-      if (response.data) {
-        localStorage.setItem("accessToken", response.data.accessToken);
-        localStorage.setItem("user", JSON.stringify(response.data.userInfo));
-      }
-      return response.data;
-    } catch (error: unknown) {
-      if (error instanceof Error) {
-        return rejectWithValue(error.message);
-      }
-      return rejectWithValue("Google authentication failed");
     }
   }
 );
@@ -107,8 +145,8 @@ const authSlice = createSlice({
     },
   },
   extraReducers: (builder) => {
-    // Register
     builder
+      // Register
       .addCase(register.pending, (state) => {
         state.loading = true;
         state.error = null;
